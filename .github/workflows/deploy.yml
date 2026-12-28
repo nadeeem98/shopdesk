@@ -1,0 +1,36 @@
+name: 3 - Deploy approved model
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Model version to deploy. Leave empty for the newest approved one. Enter an older one to roll back.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency: deployment
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install boto3
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ap-south-1
+      - name: Deploy and verify
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python pipeline/deploy.py ${VERSION:+--version "$VERSION"}
