@@ -1,0 +1,4 @@
+{
+  "min_macro_f1": 0.8,
+  "min_class_recall": 0.7
+}

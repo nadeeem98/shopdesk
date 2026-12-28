@@ -1,0 +1,161 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: ShopDesk - storage, model registry, guardrail and roles
+
+Parameters:
+  GitHubSubjectPrefix:
+    Type: String
+    Description: Start of the GitHub OIDC subject, such as repo:owner@111/repo@222
+    AllowedPattern: "^repo:[^*:]+/[^*:]+$"
+  CreateGitHubProvider:
+    Type: String
+    Default: "yes"
+    AllowedValues: ["yes", "no"]
+    Description: Choose no if this AWS account already has the GitHub OIDC provider
+
+Conditions:
+  NewProvider: !Equals [!Ref CreateGitHubProvider, "yes"]
+
+Resources:
+  Bucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BucketName: !Sub "shopdesk-sagemaker-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  ModelGroup:
+    Type: AWS::SageMaker::ModelPackageGroup
+    Properties:
+      ModelPackageGroupName: shopdesk-classifier
+      ModelPackageGroupDescription: Customer message classifier
+
+  SageMakerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: shopdesk-sagemaker
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: sagemaker.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSageMakerFullAccess"
+      Policies:
+        - PolicyName: project
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:ListBucket]
+                Resource: [!GetAtt Bucket.Arn, !Sub "${Bucket.Arn}/*"]
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/shopdesk-sagemaker"
+                Condition: {StringEquals: {"iam:PassedToService": sagemaker.amazonaws.com}}
+
+  GitHubProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: NewProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  # Used by GitHub Actions. It cannot approve models: sagemaker:UpdateModelPackage is left out on purpose.
+  GitHubRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: shopdesk-github
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - NewProvider
+                - !Ref GitHubProvider
+                - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub:
+                  - !Sub "${GitHubSubjectPrefix}:ref:refs/heads/main"
+                  - !Sub "${GitHubSubjectPrefix}:environment:production"
+      Policies:
+        - PolicyName: project
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sagemaker:CreatePipeline
+                  - sagemaker:UpdatePipeline
+                  - sagemaker:DescribePipeline
+                  - sagemaker:StartPipelineExecution
+                  - sagemaker:DescribePipelineExecution
+                  - sagemaker:ListPipelineExecutionSteps
+                  - sagemaker:DescribeModelPackage
+                  - sagemaker:CreateModel
+                  - sagemaker:DescribeModel
+                  - sagemaker:CreateEndpointConfig
+                  - sagemaker:DescribeEndpointConfig
+                  - sagemaker:CreateEndpoint
+                  - sagemaker:UpdateEndpoint
+                  - sagemaker:DescribeEndpoint
+                  - sagemaker:DeleteEndpoint
+                  - sagemaker:InvokeEndpoint
+                Resource: !Sub "arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:*/shopdesk-*"
+              - Effect: Allow
+                Action: sagemaker:ListModelPackages
+                Resource: "*" # list calls are not limited to one resource
+              - Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource: !Sub "${Bucket.Arn}/*"
+              - Effect: Allow
+                Action: cloudformation:DescribeStacks
+                Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/shopdesk/*"
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt SageMakerRole.Arn
+                Condition: {StringEquals: {"iam:PassedToService": sagemaker.amazonaws.com}}
+
+  Guardrail:
+    Type: AWS::Bedrock::Guardrail
+    Properties:
+      Name: shopdesk-guardrail
+      Description: Blocks harmful content, prompt attacks and personal data
+      BlockedInputMessaging: This message cannot be processed automatically.
+      BlockedOutputsMessaging: This answer was blocked.
+      ContentPolicyConfig:
+        FiltersConfig:
+          - {Type: PROMPT_ATTACK, InputStrength: HIGH, OutputStrength: NONE}
+          - {Type: HATE, InputStrength: MEDIUM, OutputStrength: HIGH}
+          - {Type: SEXUAL, InputStrength: MEDIUM, OutputStrength: HIGH}
+          - {Type: VIOLENCE, InputStrength: MEDIUM, OutputStrength: HIGH}
+          - {Type: MISCONDUCT, InputStrength: MEDIUM, OutputStrength: HIGH}
+          # Angry customers are normal, so be lenient with insults they write.
+          - {Type: INSULTS, InputStrength: LOW, OutputStrength: HIGH}
+      SensitiveInformationPolicyConfig:
+        PiiEntitiesConfig:
+          - {Type: EMAIL, Action: BLOCK}
+          - {Type: PHONE, Action: BLOCK}
+          - {Type: CREDIT_DEBIT_CARD_NUMBER, Action: BLOCK}
+
+  GuardrailVersion:
+    Type: AWS::Bedrock::GuardrailVersion
+    Properties:
+      GuardrailIdentifier: !Ref Guardrail
+      Description: First release
+
+Outputs:
+  BucketName: {Value: !Ref Bucket}
+  SageMakerRoleArn: {Value: !GetAtt SageMakerRole.Arn}
+  GitHubRoleArn: {Value: !GetAtt GitHubRole.Arn}
+  GuardrailId: {Value: !GetAtt Guardrail.GuardrailId}
+  GuardrailVersion: {Value: !GetAtt GuardrailVersion.Version}
