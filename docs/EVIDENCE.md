@@ -31,4 +31,3 @@ GitHub Actions runs: [tests](https://github.com/nadeeem98/shopdesk/actions/workf
 |---|---|---|
 | Architecture diagram | 3 | [Diagram](architecture.png) |
 | Repository and instructions | 3 | [README](../README.md), [automated tests pass](1_Tests.png) |
-| Demo and evidence | 4 | Video link above, and this page |
