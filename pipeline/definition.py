@@ -1,5 +1,5 @@
 """SageMaker pipeline: train -> evaluate -> gate -> register (or stop)."""
-from common import IMAGE, INSTANCE, MODEL_GROUP, REGION
+from common import EVALUATE_INSTANCE, IMAGE, MODEL_GROUP, REGION, TRAIN_INSTANCE
 
 
 def get(path):
@@ -34,7 +34,7 @@ def build(bucket, role, run_prefix):
             "AlgorithmSpecification": {"TrainingInputMode": "File", "TrainingImage": IMAGE},
             "RoleArn": role,
             "OutputDataConfig": {"S3OutputPath": f"s3://{bucket}/models"},
-            "ResourceConfig": {"InstanceCount": 1, "InstanceType": INSTANCE, "VolumeSizeInGB": 10},
+            "ResourceConfig": {"InstanceCount": 1, "InstanceType": TRAIN_INSTANCE, "VolumeSizeInGB": 10},
             "StoppingCondition": {"MaxRuntimeInSeconds": 900},
             "InputDataConfig": [{
                 "ChannelName": "train",
@@ -61,7 +61,7 @@ def build(bucket, role, run_prefix):
                 "ContainerEntrypoint": ["python3", "/opt/ml/processing/input/code/evaluate.py"],
             },
             "ProcessingResources": {
-                "ClusterConfig": {"InstanceType": INSTANCE, "InstanceCount": 1, "VolumeSizeInGB": 10},
+                "ClusterConfig": {"InstanceType": EVALUATE_INSTANCE, "InstanceCount": 1, "VolumeSizeInGB": 10},
             },
             "StoppingCondition": {"MaxRuntimeInSeconds": 900},
             "ProcessingInputs": [
