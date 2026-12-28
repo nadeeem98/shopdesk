@@ -27,13 +27,13 @@ def test_no_test_message_is_in_training_data():
     assert not lines[0] & lines[1]
 
 
-def test_evaluate_script_reads_the_archive_sagemaker_gives_it(tmp_path):
-    train(ROOT / "data/train.csv", tmp_path / "m")
-    (tmp_path / "in").mkdir()
-    with tarfile.open(tmp_path / "in/model.tar.gz", "w:gz") as tar:
-        tar.add(tmp_path / "m/model.joblib", arcname="model.joblib")
-        tar.add(tmp_path / "m/code", arcname="code")
-    subprocess.run([sys.executable, str(ROOT / "ml/evaluate.py"), "--model-dir", str(tmp_path / "in"),
+def test_scripts_run_as_the_pipeline_runs_them(tmp_path):
+    archive = tmp_path / "model/model.tar.gz"
+    subprocess.run([sys.executable, str(ROOT / "ml/train.py"), "--train-dir", str(ROOT / "data"),
+                    "--model-dir", str(tmp_path / "build"), "--archive", str(archive), "--corrupt-labels", "no"], check=True)
+    with tarfile.open(archive) as tar:
+        assert {"model.joblib", "code/inference.py"} <= set(tar.getnames())
+    subprocess.run([sys.executable, str(ROOT / "ml/evaluate.py"), "--model-dir", str(archive.parent),
                     "--test-csv", str(ROOT / "data/test.csv"), "--out", str(tmp_path / "out")], check=True)
     assert json.loads((tmp_path / "out/evaluation.json").read_text())["gate"]["passed"] == 1
 

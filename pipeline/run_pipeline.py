@@ -1,10 +1,8 @@
 """Upload this commit's code and data, update the SageMaker pipeline and run it."""
 import argparse
-import io
 import json
 import os
 import sys
-import tarfile
 import time
 import uuid
 from pathlib import Path
@@ -21,13 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def upload(s3, bucket, prefix):
     for name in ("train.csv", "test.csv"):
         s3.upload_file(str(ROOT / "data" / name), bucket, f"{prefix}/data/{name}")
-    for name in ("evaluate.py", "gate.json"):
+    for name in ("train.py", "inference.py", "evaluate.py", "gate.json"):
         s3.upload_file(str(ROOT / "ml" / name), bucket, f"{prefix}/code/{name}")
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-        for name in ("train.py", "inference.py"):
-            tar.add(str(ROOT / "ml" / name), arcname=name)
-    s3.put_object(Bucket=bucket, Key=f"{prefix}/sourcedir.tar.gz", Body=buffer.getvalue())
 
 
 def save_pipeline(sm, definition, role):

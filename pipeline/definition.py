@@ -1,5 +1,5 @@
 """SageMaker pipeline: train -> evaluate -> gate -> register (or stop)."""
-from common import EVALUATE_INSTANCE, IMAGE, MODEL_GROUP, REGION, TRAIN_INSTANCE
+from common import IMAGE, INSTANCE, MODEL_GROUP, REGION
 
 
 def get(path):
@@ -21,62 +21,53 @@ def s3_input(name, uri, path):
     }
 
 
-def build(bucket, role, run_prefix):
-    """run_prefix is the S3 folder with this commit's code and data."""
-    base = f"s3://{bucket}/{run_prefix}"
-    model = get("Steps.Train.ModelArtifacts.S3ModelArtifacts")
-    evaluation = [f"s3://{bucket}/evaluation", get("Execution.PipelineExecutionId")]
-
-    train = {
-        "Name": "Train",
-        "Type": "Training",
-        "Arguments": {
-            "AlgorithmSpecification": {"TrainingInputMode": "File", "TrainingImage": IMAGE},
-            "RoleArn": role,
-            "OutputDataConfig": {"S3OutputPath": f"s3://{bucket}/models"},
-            "ResourceConfig": {"InstanceCount": 1, "InstanceType": TRAIN_INSTANCE, "VolumeSizeInGB": 10},
-            "StoppingCondition": {"MaxRuntimeInSeconds": 900},
-            "InputDataConfig": [{
-                "ChannelName": "train",
-                "DataSource": {"S3DataSource": {
-                    "S3DataType": "S3Prefix", "S3Uri": f"{base}/data/train.csv",
-                    "S3DataDistributionType": "FullyReplicated",
-                }},
-            }],
-            "HyperParameters": {
-                "corrupt-labels": get("Parameters.CorruptLabels"),
-                "sagemaker_program": '"train.py"',
-                "sagemaker_submit_directory": f'"{base}/sourcedir.tar.gz"',
-                "sagemaker_region": f'"{REGION}"',
-            },
-        },
-    }
-    evaluate = {
-        "Name": "Evaluate",
+def processing_step(name, role, script, arguments, inputs, output_name, output_path, output_uri):
+    app = {"ImageUri": IMAGE, "ContainerEntrypoint": ["python3", f"/opt/ml/processing/input/code/{script}"]}
+    if arguments:
+        app["ContainerArguments"] = arguments
+    return {
+        "Name": name,
         "Type": "Processing",
         "Arguments": {
             "RoleArn": role,
-            "AppSpecification": {
-                "ImageUri": IMAGE,
-                "ContainerEntrypoint": ["python3", "/opt/ml/processing/input/code/evaluate.py"],
-            },
+            "AppSpecification": app,
             "ProcessingResources": {
-                "ClusterConfig": {"InstanceType": EVALUATE_INSTANCE, "InstanceCount": 1, "VolumeSizeInGB": 10},
+                "ClusterConfig": {"InstanceType": INSTANCE, "InstanceCount": 1, "VolumeSizeInGB": 10},
             },
             "StoppingCondition": {"MaxRuntimeInSeconds": 900},
-            "ProcessingInputs": [
-                s3_input("model", model, "/opt/ml/processing/model"),
-                s3_input("test", f"{base}/data/test.csv", "/opt/ml/processing/test"),
-                s3_input("code", f"{base}/code/", "/opt/ml/processing/input/code"),
-            ],
+            "ProcessingInputs": inputs,
             "ProcessingOutputConfig": {"Outputs": [{
-                "OutputName": "evaluation",
+                "OutputName": output_name,
                 "AppManaged": False,
-                "S3Output": {"S3Uri": join(*evaluation), "LocalPath": "/opt/ml/processing/evaluation", "S3UploadMode": "EndOfJob"},
+                "S3Output": {"S3Uri": output_uri, "LocalPath": output_path, "S3UploadMode": "EndOfJob"},
             }]},
         },
-        "PropertyFiles": [{"PropertyFileName": "Report", "OutputName": "evaluation", "FilePath": "evaluation.json"}],
     }
+
+
+def build(bucket, role, run_prefix):
+    """run_prefix is the S3 folder with this commit's code and data."""
+    base = f"s3://{bucket}/{run_prefix}"
+    work = "/opt/ml/processing"
+    execution = get("Execution.PipelineExecutionId")
+    model_folder = [f"s3://{bucket}/models", execution]
+    evaluation = [f"s3://{bucket}/evaluation", execution]
+    code = s3_input("code", f"{base}/code/", f"{work}/input/code")
+
+    train = processing_step(
+        "Train", role, "train.py",
+        ["--train-dir", f"{work}/train", "--model-dir", f"{work}/build",
+         "--archive", f"{work}/model/model.tar.gz", "--corrupt-labels", get("Parameters.CorruptLabels")],
+        [s3_input("train", f"{base}/data/train.csv", f"{work}/train"), code],
+        "model", f"{work}/model", join(*model_folder))
+    evaluate = processing_step(
+        "Evaluate", role, "evaluate.py", [],
+        [s3_input("model", join(*model_folder), f"{work}/model"),
+         s3_input("test", f"{base}/data/test.csv", f"{work}/test"), code],
+        "evaluation", f"{work}/evaluation", join(*evaluation))
+    evaluate["DependsOn"] = ["Train"]
+    evaluate["PropertyFiles"] = [
+        {"PropertyFileName": "Report", "OutputName": "evaluation", "FilePath": "evaluation.json"}]
     register = {
         "Name": "Register",
         "Type": "RegisterModel",
@@ -89,7 +80,7 @@ def build(bucket, role, run_prefix):
             "InferenceSpecification": {
                 "Containers": [{
                     "Image": IMAGE,
-                    "ModelDataUrl": model,
+                    "ModelDataUrl": join(*model_folder, "model.tar.gz"),
                     "Environment": {
                         "SAGEMAKER_PROGRAM": "inference.py",
                         "SAGEMAKER_SUBMIT_DIRECTORY": "/opt/ml/model/code",

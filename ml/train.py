@@ -1,9 +1,9 @@
 """Train the message classifier. Runs on a laptop and inside SageMaker."""
 import argparse
 import csv
-import os
 import random
 import shutil
+import tarfile
 from pathlib import Path
 
 import joblib
@@ -39,8 +39,14 @@ def train(train_csv, model_dir, corrupt_labels=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--corrupt-labels", default="no", choices=["yes", "no"])
-    parser.add_argument("--train-dir", default=os.environ.get("SM_CHANNEL_TRAIN", "data"))
-    parser.add_argument("--model-dir", default=os.environ.get("SM_MODEL_DIR", "build/model"))
-    args, _ = parser.parse_known_args()
+    parser.add_argument("--train-dir", default="data")
+    parser.add_argument("--model-dir", default="build/model")
+    parser.add_argument("--archive", help="also pack the model as a model.tar.gz for SageMaker")
+    args = parser.parse_args()
     train(Path(args.train_dir) / "train.csv", args.model_dir, args.corrupt_labels == "yes")
+    if args.archive:
+        Path(args.archive).parent.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(args.archive, "w:gz") as tar:
+            for name in ("model.joblib", "code"):
+                tar.add(Path(args.model_dir) / name, arcname=name)
     print("model saved to", args.model_dir)

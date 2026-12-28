@@ -8,10 +8,9 @@ STACK = "shopdesk"
 PIPELINE = "shopdesk-training"
 MODEL_GROUP = "shopdesk-classifier"
 ENDPOINT = "shopdesk-classifier"
-# New AWS accounts have a limit of 0 for many machine types. These two are allowed by default
-# on the account used here. The model does not need the GPU that ml.g5.xlarge has.
-TRAIN_INSTANCE = os.environ.get("SHOPDESK_TRAIN_INSTANCE", "ml.g5.xlarge")
-EVALUATE_INSTANCE = os.environ.get("SHOPDESK_EVALUATE_INSTANCE", "ml.t3.medium")
+# New AWS accounts have a limit of 0 for many machine types. This small one is allowed for processing jobs,
+# so both training and evaluation run as processing jobs. Check Service Quotas before changing it.
+INSTANCE = os.environ.get("SHOPDESK_INSTANCE", "ml.t3.medium")
 # The scikit-learn image that AWS publishes for ap-south-1.
 IMAGE = "720646828776.dkr.ecr.ap-south-1.amazonaws.com/sagemaker-scikit-learn:1.2-1-cpu-py3"
 
